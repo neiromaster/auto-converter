@@ -252,7 +252,7 @@ $Action = {
         $FinalOutput = Join-Path $TargetFolder $OutputFileName
 
         try {
-            if (Convert-VideoWithProgress -InputFile $FilePath -OutputFile $TempOutput -DecoderCommand $strategy.DecoderCommand -ScaleWidth $scale.ScaleWidth -ScaleHeight $scale.ScaleHeight -QP $QP -FFmpegPath $FFmpegPath) {
+            if (Convert-VideoWithProgress -InputFile $FilePath -OutputFile $TempOutput -DecoderCommand $strategy.DecoderCommand -ScaleWidth $scale.ScaleWidth -ScaleHeight $scale.ScaleHeight -VideoWidth $strategy.Width -VideoHeight $strategy.Height -QP $QP -FFmpegPath $FFmpegPath) {
                 if (Test-Path -LiteralPath $TempOutput) {
                     if (Test-Path -LiteralPath $FinalOutput) { Remove-Item -LiteralPath $FinalOutput -Force }
                     Move-Item -LiteralPath $TempOutput $FinalOutput -Force

@@ -1,51 +1,13 @@
 . .\includes\Write-Log.ps1
 
-# === Конвертация с прогрессом и CUDA (с поддержкой остановки по Esc) ===
-function Convert-VideoWithProgress {
+# === Запуск FFmpeg с прогрессом и остановкой по Esc: возвращает код выхода, $null — если остановили по Esc ===
+function Invoke-FfmpegWithProgress {
     param(
         [string]$InputFile,
         [string]$OutputFile,
-        [string]$DecoderCommand = $null,
-        [int]$ScaleWidth = 0,
-        [int]$ScaleHeight = 0,
-        [int]$QP = 30,
+        [string[]]$Arguments,
         [string]$FFmpegPath
     )
-
-    $Arguments = @(
-        "-hwaccel", "cuda",
-        "-hwaccel_output_format", "cuda"
-    )
-
-    if ($DecoderCommand) {
-        $Arguments += $DecoderCommand.Split(" ")
-    }
-
-    if ($ScaleWidth -gt 0 -and $ScaleHeight -gt 0) {
-        $scaleFilter = "scale_cuda=w=${ScaleWidth}:h=${ScaleHeight}:format=nv12"
-    }
-    else {
-        $scaleFilter = "scale_cuda=format=nv12"
-    }
-
-    $Arguments += @(
-        "-i", "`"$InputFile`"",
-        "-map", "0:v:0", "-map", "0:a:0",
-        "-vf", "`"$scaleFilter`"",
-        "-c:v", "h264_nvenc",
-        "-preset", "p5",
-        "-rc", "constqp",
-        "-qp", "$QP",
-        "-c:a", "aac",
-        "-b:a", "128k",
-        "-sn",
-        "-movflags", "+faststart",
-        "-f", "matroska",
-        "-y",
-        "`"$OutputFile`""
-    )
-
-    Write-Log "🚀 FFmpeg: $($Arguments -join ' ')" -Pale
 
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     $psi.FileName = $FFmpegPath
@@ -125,11 +87,14 @@ function Convert-VideoWithProgress {
 
         Write-Progress -Activity "Конвертация" -Completed
 
-        return $proc.ExitCode -eq 0 -and -not $Cancelled
+        if ($Cancelled) {
+            return $null
+        }
+        return $proc.ExitCode
     }
     catch {
         Write-Log "❌ Ошибка во время конвертации: $_" -Red
-        return $false
+        return $null
     }
     finally {
         if (-not $proc.HasExited) {
@@ -137,4 +102,77 @@ function Convert-VideoWithProgress {
         }
         $proc.Dispose()
     }
+}
+
+# === Конвертация с CUDA (с поддержкой остановки по Esc); если аппаратный путь упал — повтор с программным масштабированием ===
+function Convert-VideoWithProgress {
+    param(
+        [string]$InputFile,
+        [string]$OutputFile,
+        [string]$DecoderCommand = $null,
+        [int]$ScaleWidth = 0,
+        [int]$ScaleHeight = 0,
+        [int]$VideoWidth = 0,
+        [int]$VideoHeight = 0,
+        [int]$QP = 30,
+        [string]$FFmpegPath
+    )
+
+    $decoder = @()
+    if ($DecoderCommand) {
+        $decoder = $DecoderCommand.Split(" ")
+    }
+
+    $fitToCanvas = {
+        param([int]$Width, [int]$Height)
+        "scale=${Width}:${Height}:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=${Width}:${Height}:(ow-iw)/2:(oh-ih)/2,setsar=1,format=nv12"
+    }
+
+    $hardwareFilter = "scale_cuda=format=nv12"
+    $softwareFilter = "format=nv12"
+    if ($ScaleWidth -gt 0 -and $ScaleHeight -gt 0) {
+        $hardwareFilter = "scale_cuda=w=${ScaleWidth}:h=${ScaleHeight}:format=nv12"
+        $softwareFilter = & $fitToCanvas $ScaleWidth $ScaleHeight
+    }
+    elseif ($VideoWidth -gt 0 -and $VideoHeight -gt 0) {
+        $softwareFilter = & $fitToCanvas $VideoWidth $VideoHeight
+    }
+
+    $mapping = @("-map", "0:v:0", "-map", "0:a:0")
+    $encoding = @(
+        "-c:v", "h264_nvenc",
+        "-preset", "p5",
+        "-rc", "constqp",
+        "-qp", "$QP",
+        "-c:a", "aac",
+        "-b:a", "128k",
+        "-sn",
+        "-movflags", "+faststart",
+        "-f", "matroska",
+        "-y",
+        "`"$OutputFile`""
+    )
+
+    $attempts = @(
+        @{ Label = "🚀"; Arguments = @("-hwaccel", "cuda", "-hwaccel_output_format", "cuda") + $decoder + @("-i", "`"$InputFile`"") + $mapping + @("-vf", "`"$hardwareFilter`"") + $encoding }
+        @{ Label = "🔁"; Arguments = $decoder + @("-i", "`"$InputFile`"") + $mapping + @("-vf", "`"$softwareFilter`"") + $encoding }
+    )
+
+    foreach ($attempt in $attempts) {
+        Write-Log "$($attempt.Label) FFmpeg: $($attempt.Arguments -join ' ')" -Pale
+
+        $exitCode = Invoke-FfmpegWithProgress -InputFile $InputFile -OutputFile $OutputFile -Arguments $attempt.Arguments -FFmpegPath $FFmpegPath
+
+        if ($exitCode -eq 0) {
+            return $true
+        }
+        if ($null -eq $exitCode) {
+            return $false
+        }
+        if ($attempt.Label -eq "🚀") {
+            Write-Log "⚠️ Аппаратное масштабирование не удалось (код $exitCode), повторяю с программным..."
+        }
+    }
+
+    return $false
 }
